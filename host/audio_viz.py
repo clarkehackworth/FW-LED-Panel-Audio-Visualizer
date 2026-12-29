@@ -19,7 +19,10 @@ Usage:
     python3 audio_viz.py --left /dev/ttyACM0 --right /dev/ttyACM1
     python3 audio_viz.py --list-devices   # Windows: look for OUTPUT device names
 
-Protocol (custom firmware commands):
+Keyboard output (keyboard: section in config.yaml) needs the key_stream firmware;
+its protocol is in key_stream.py. See README.md for the styles and settings.
+
+Protocol (custom panel firmware commands):
     SetEQConfig [0x32 0xAC 0x1D <flags> <fade_min>]
         flags bit 0: 0=bars extend left-to-right, 1=right-to-left
         flags bit 1: 0=low-freq at top row, 1=low-freq at bottom row
@@ -235,6 +238,8 @@ class Panel:
 
 KEY_ROWS = 6
 KEY_COLS = 15   # approximate; key rows are staggered
+KEY_DEPTH = 8   # peak positions from the outer edge to the center
+KEY_COLORS = 224          # palette entries for the rainbow; the rest are white shades for peaks
 KEY_IDLE_LEVEL = 0.02     # below this everywhere counts as silence
 KEY_IDLE_SECONDS = 3.0
 
@@ -249,12 +254,16 @@ class KeyboardOutput:
     brightness: new audio appears at both edges and moves in to the center.
     The other styles have bass on the left: "waterfall" puts the newest
     audio on the top row and scrolls it down; "bars" rises from the bottom row.
+    "mirror" and "bars" also show a falling peak key above each bar.
     After a few silent seconds it stops sending, and the firmware returns to the
     keyboard's normal lighting.
     """
 
     def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "white",
-                 cycle_seconds: float = 20.0, fade_min: int = 60, bass_at_top: bool = True) -> None:
+                 cycle_seconds: float = 20.0, fade_min: int = 60, bass_at_top: bool = True,
+                 scale: float = 1.0, peaks: Optional[tuple[int, float, float]] = None,
+                 peak_brightness: int = 255) -> None:
+        """peaks: (hold_frames, fall_speed, fade_speed) in panel units, or None for no peaks."""
         if style not in ("mirror", "scroll", "waterfall", "bars"):
             raise ValueError(f"keyboard.style must be 'mirror', 'scroll', 'waterfall' or 'bars', not {style!r}")
         if color not in ("white", "cycle"):
@@ -275,9 +284,45 @@ class KeyboardOutput:
         self._band_row = self._row if bass_at_top else KEY_ROWS - 1 - self._row
         self._side_history = np.zeros((len(self._history), 2, KEY_ROWS))  # newest first; left, right
         self._side_age = np.rint(self._depth * (len(self._history) - 1)).astype(int)
+        self._scale = scale
+
+        # _peak_led[bar][position] = the one LED that shows a peak there. Rows are
+        # staggered, so use the nearest key instead of requiring an exact column.
+        self._peak_tracker: Optional[PeakTracker] = None
+        if peaks is not None and style in ("mirror", "bars"):
+            if style == "mirror":   # bars: 6 left rows, then 6 right rows
+                self._peak_led = np.array([[
+                    self._nearest((self._is_left == left) & (self._band_row == row),
+                                  self._depth - i / (KEY_DEPTH - 1))
+                    for i in range(KEY_DEPTH)] for left in (True, False) for row in range(KEY_ROWS)])
+            else:
+                self._peak_led = np.array([[
+                    self._nearest(self._row == KEY_ROWS - 1 - i, xy[:, 0] / 224 - col / (KEY_COLS - 1))
+                    for i in range(KEY_ROWS)] for col in range(KEY_COLS)])
+            hold, fall, fade = peaks
+            bars, steps = self._peak_led.shape
+            self._peak_tracker = PeakTracker(bars, hold, fall * steps / BAR_MAX, fade, peak_brightness)
         self._last_sound = 0.0
         self._kb: Optional[key_stream.KeyStream] = None
         self._last_error = ""
+
+    @staticmethod
+    def _nearest(allowed: np.ndarray, offset: np.ndarray) -> int:
+        return int(np.argmin(np.where(allowed, np.abs(offset), np.inf)))
+
+    def _add_peaks(self, value: np.ndarray, levels: np.ndarray) -> np.ndarray:
+        """Draw peaks into value (0-1 per LED). Returns the LEDs that show one."""
+        shown = np.zeros(len(value), dtype=bool)
+        if self._peak_tracker is None:
+            return shown
+        steps = self._peak_led.shape[1]
+        pos, brightness = self._peak_tracker.update(np.rint(np.clip(levels, 0, 1) * steps))
+        for bar in np.flatnonzero(pos > 0):
+            led = self._peak_led[bar, pos[bar] - 1]
+            if brightness[bar] / 255 > value[led]:
+                value[led] = brightness[bar] / 255
+                shown[led] = True
+        return shown
 
     def try_connect(self) -> None:
         """Connect if needed. Prints each distinct problem once, so it can be polled."""
@@ -285,7 +330,10 @@ class KeyboardOutput:
             return
         try:
             self._kb = key_stream.KeyStream()
-            self._kb.palette(key_stream.rainbow())
+            rainbow = key_stream.rainbow()
+            whites = 256 - KEY_COLORS
+            self._kb.palette([rainbow[i * 255 // (KEY_COLORS - 1)] for i in range(KEY_COLORS)]
+                             + [(round(255 * ((i + 1) / whites) ** 2),) * 3 for i in range(whites)])
             self._last_error = ""
             print(f"  Keyboard: connected ({self._style})")
         except (OSError, RuntimeError) as exc:
@@ -301,22 +349,28 @@ class KeyboardOutput:
         """Turn band levels (0-1, bass first) into one palette index per LED."""
         # Loudest band in each column, so no band is skipped
         starts = np.arange(KEY_COLS) * len(levels) // KEY_COLS
-        cols = np.maximum.reduceat(levels, starts)
+        linear = np.maximum.reduceat(levels, starts)
+        cols = linear ** self._scale   # like the panels: gamma on bars, not on peaks
         self._history = np.roll(self._history, 1, axis=0)
         self._history[0] = cols
         if self._style == "waterfall":
             value = self._history[self._age, self._col]
+            peak = np.zeros(len(value), dtype=bool)
         else:
             height = KEY_ROWS - self._row   # 1 = bottom row
             fill = np.clip(cols[self._col] * KEY_ROWS - (height - 1), 0, 1)
             value = fill * height / KEY_ROWS
-        return np.rint(np.clip(value, 0, 1) * 255).astype(np.uint8)
+            peak = self._add_peaks(value, linear)
+        value = np.clip(value, 0, 1)
+        return np.where(peak, KEY_COLORS + np.rint(value * (255 - KEY_COLORS)),
+                        np.rint(value * (KEY_COLORS - 1))).astype(np.uint8)
 
     def render_sides(self, left: np.ndarray, right: np.ndarray, now: float) -> np.ndarray:
         """Turn per-channel band levels (0-1, bass first) into one (r, g, b) per LED."""
         starts = np.arange(KEY_ROWS) * len(left) // KEY_ROWS
         self._side_history = np.roll(self._side_history, 1, axis=0)
-        self._side_history[0] = [np.maximum.reduceat(ch, starts) for ch in (left, right)]
+        linear = np.array([np.maximum.reduceat(ch, starts) for ch in (left, right)])
+        self._side_history[0] = linear ** self._scale
         side = np.where(self._is_left, 0, 1)
 
         if self._style == "scroll":
@@ -326,8 +380,9 @@ class KeyboardOutput:
             # About 7 keys from edge to center; the key at the tip lights up gradually
             fill = np.clip(length * 8 - self._depth * 7, 0, 1)
             along = np.clip(self._depth / np.maximum(length, 1e-6), 0, 1)
-            shade = 1 - along * (1 - self._fade_min)
-            value = fill * shade ** 2   # squared: LED brightness looks compressed to the eye
+            value = fill * (1 - along * (1 - self._fade_min))
+            self._add_peaks(value, linear.ravel())
+            value = value ** 2   # LED brightness looks compressed to the eye
 
         rgb = (1, 1, 1) if self._color == "white" else colorsys.hsv_to_rgb(now / self._cycle_seconds % 1, 1, 1)
         return np.rint(value[:, None] * np.array(rgb) * 255).astype(np.uint8)
@@ -363,13 +418,16 @@ class KeyboardOutput:
 class PeakTracker:
     """Tracks per-band peak indicators with hold, fall-off, and brightness fade."""
 
-    def __init__(self, n_bars: int, hold_frames: int, fall_speed: float, fade_speed: float) -> None:
+    def __init__(self, n_bars: int, hold_frames: int, fall_speed: float, fade_speed: float,
+                 max_brightness: int = 255) -> None:
         self._peaks = np.zeros(n_bars, dtype=float)
         self._hold = np.zeros(n_bars, dtype=int)
         self._brightness = np.zeros(n_bars, dtype=float)
         self._hold_frames = hold_frames
         self._fall_speed = fall_speed    # pixels per frame
         self._fade_speed = fade_speed    # brightness units per frame (0-255 scale)
+        # Scales the result, so dimmer peaks still take the same time to fade
+        self._gain = max(0, min(255, max_brightness)) / 255
 
     def update(self, bar_heights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return (peak_positions, peak_brightnesses), each clipped to valid range."""
@@ -386,7 +444,7 @@ class PeakTracker:
         # Fade brightness for all peaks that didn't just rise this frame
         self._brightness[~risen] = np.maximum(0.0, self._brightness[~risen] - self._fade_speed)
 
-        return self._peaks.astype(int), np.clip(self._brightness, 0, 255).astype(int)
+        return self._peaks.astype(int), np.rint(self._brightness * self._gain).astype(int)
 
 
 # ---------------------------------------------------------------------------
@@ -1106,6 +1164,7 @@ class AudioVisualizer:
         peak_hold: int = int(viz.get("peak_hold_frames", 30))
         peak_fall: float = float(viz.get("peak_fall_speed", 1.0))
         peak_fade: float = float(viz.get("peak_fade_speed", 5.0))
+        peak_brightness: int = int(viz.get("peak_brightness", 255))
         self._bar_fade_min: int = int(viz.get("bar_fade_min", 60))
 
         self._sample_rate: int = int(audio.get("sample_rate", 44100))
@@ -1140,8 +1199,8 @@ class AudioVisualizer:
         self._rebuild_fft_bins(all_masks[self._bass_skip:])
         self._smooth_left  = np.zeros(self._num_bars, dtype=float)
         self._smooth_right = np.zeros(self._num_bars, dtype=float)
-        self._peak_tracker_left  = PeakTracker(self._num_bars, peak_hold, peak_fall, peak_fade)
-        self._peak_tracker_right = PeakTracker(self._num_bars, peak_hold, peak_fall, peak_fade)
+        self._peak_tracker_left  = PeakTracker(self._num_bars, peak_hold, peak_fall, peak_fade, peak_brightness)
+        self._peak_tracker_right = PeakTracker(self._num_bars, peak_hold, peak_fall, peak_fade, peak_brightness)
 
         # Audio ring buffers — one per stereo channel (filled by callback, drained by main thread)
         # Implemented as a circular buffer; _ring_ptr is the next-write position.
@@ -1181,7 +1240,9 @@ class AudioVisualizer:
             self._keyboard = KeyboardOutput(
                 kcfg.get("style", "mirror"), float(kcfg.get("fall_seconds", 0.6)), self._target_fps,
                 color=kcfg.get("color", "white"), cycle_seconds=float(kcfg.get("cycle_seconds", 20)),
-                fade_min=self._bar_fade_min,
+                fade_min=self._bar_fade_min, scale=self._scale,
+                peaks=(peak_hold, peak_fall, peak_fade) if kcfg.get("peaks", self._peaks_enabled) else None,
+                peak_brightness=int(kcfg.get("peak_brightness", peak_brightness)),
                 bass_at_top=(cfg.get("left_panel") or {}).get("freq_start", "top") == "top")
 
     # ------------------------------------------------------------------
@@ -1890,8 +1951,7 @@ class AudioVisualizer:
                 if self._right_panel:
                     self._right_panel.send_eq(h_r, p_r, b_r)
                 if self._keyboard:
-                    self._keyboard.send(self._smooth_left ** self._scale,
-                                        self._smooth_right ** self._scale, now)
+                    self._keyboard.send(self._smooth_left, self._smooth_right, now)
 
         except KeyboardInterrupt:
             print("\nStopping...")
@@ -1942,7 +2002,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--fps", type=int, metavar="N",
                    help="Target frame rate (default from config)")
     p.add_argument("--no-peaks", action="store_true",
-                   help="Disable peak indicators")
+                   help="Disable peak indicators on the panels and the keyboard")
+    p.add_argument("--no-panel-peaks", action="store_true",
+                   help="Disable peak indicators on the LED panels only")
+    p.add_argument("--no-keyboard-peaks", action="store_true",
+                   help="Disable peak indicators on the keyboard only")
     p.add_argument("--no-auto-switch", action="store_true",
                    help="Disable auto-switching to the loudest audio source")
     p.add_argument("--allow-mics", action="store_true",
@@ -1997,8 +2061,14 @@ def main() -> None:
         cfg.setdefault("visualization", {})["num_bars"] = args.bars
     if args.fps:
         cfg.setdefault("visualization", {})["target_fps"] = args.fps
-    if args.no_peaks:
-        cfg.setdefault("visualization", {})["peaks"] = False
+    if args.no_peaks or args.no_panel_peaks or args.no_keyboard_peaks:
+        viz = cfg.setdefault("visualization", {})
+        kcfg = cfg["keyboard"] = cfg.get("keyboard") or {}
+        kcfg.setdefault("peaks", viz.get("peaks", True))  # resolve before changing the panels
+        if args.no_peaks or args.no_panel_peaks:
+            viz["peaks"] = False
+        if args.no_peaks or args.no_keyboard_peaks:
+            kcfg["peaks"] = False
     if args.device:
         cfg.setdefault("audio", {})["source"] = args.device
     if args.allow_mics:

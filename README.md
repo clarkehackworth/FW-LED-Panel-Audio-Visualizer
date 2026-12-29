@@ -6,6 +6,9 @@ Real-time FFT frequency-bar visualizer for the Framework 16 LED input-module
 panels.  Both left and right panels display the same audio spectrum; the bar
 direction on each side is mirrored and configurable at runtime.
 
+It can also drive the Framework 16 RGB keyboard at the same time, with several styles.
+See [Keyboard](#keyboard-optional-linux).
+
 ```
 Left panel (← bars)        Right panel (bars →)
 ┌─────────┐                ┌─────────┐
@@ -79,6 +82,10 @@ Set `keyboard.enabled` and pick a `keyboard.style`:
 | `waterfall` | Newest audio on the top row, scrolling down, bass on the left |
 | `bars` | Bars rising from the bottom row, bass on the left |
 
+`mirror` and `bars` also show peak keys. `keyboard.peaks` turns them on or off separately
+from the panels (`visualization.peaks`), and `keyboard.peak_brightness` sets their brightness
+separately (`visualization.peak_brightness`). The hold, fall and fade settings apply to both.
+
 After three silent seconds, or when the program exits, the normal keyboard lighting returns.
 `python3 host/key_stream.py info` checks whether the firmware supports it.
 
@@ -122,7 +129,9 @@ python host/audio_viz.py --left COM3 --right COM4
 | `--right-freq top\|bottom` | Override right panel low-frequency position |
 | `--bars N` | Number of frequency bars (1-34) |
 | `--fps N` | Target frame rate |
-| `--no-peaks` | Disable peak-hold indicators |
+| `--no-peaks` | Disable peak-hold indicators on the panels and keyboard |
+| `--no-panel-peaks` | Disable them on the panels only |
+| `--no-keyboard-peaks` | Disable them on the keyboard only |
 | `--device IDX` | Audio device index or name substring from `--list-devices` |
 | `--list-devices` | Print audio devices and exit |
 | `--clear` | Blank both panels and exit |
@@ -169,6 +178,23 @@ Typical music sits well below 0: bass around -20 dB, treble around -65 dB.
 | `attack` | `0.25` | Fraction of the new value blended in on the way up. |
 | `decay` | `0.5` | Fraction of the current value kept each frame on the way down. |
 | `bar_fade_min` | `100` | Brightness at the bar tip (base is always 255). `0` = hard fade to black. |
+| `peaks` | `true` | Show peak indicators on the panels, and on the keyboard unless `keyboard.peaks` is set. |
+| `peak_brightness` | `255` | Brightness of a new peak, 0-255. The panels have 16 steps, and values below 17 are dark. |
+| `peak_hold_frames` | `5` | Frames a peak stays put before it falls. |
+| `peak_fall_speed` | `1.0` | Panel columns a peak falls per frame, scaled to match on the keyboard. |
+| `peak_fade_speed` | `10.0` | How fast a peak fades. `10` takes about 26 frames at any `peak_brightness`; `0` = no fade. |
+
+These are under `visualization:`. The keyboard has its own settings under `keyboard:`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Send to the keyboard. Off if the `keyboard:` section is missing. |
+| `style` | `mirror` | `mirror`, `scroll`, `waterfall` or `bars`. |
+| `color` | `white` | `mirror` and `scroll`: `white` or `cycle`. |
+| `cycle_seconds` | `20` | Time for one trip through the colours with `color: cycle`. |
+| `fall_seconds` | `0.6` | `scroll` and `waterfall`: approximate time for audio to cross the keys. |
+| `peaks` | `true` | `mirror` and `bars`: show peak keys. Follows `visualization.peaks` if left out. |
+| `peak_brightness` | `255` | Brightness of a new peak key. Follows `visualization.peak_brightness` if left out. The keyboard dims more steeply than the panels, so the same number looks darker here. |
 
 - **Bass-heavy response**: lower `freq_min` to 40 Hz, lower `db_ceiling` to -30.
 - **Snappy attack**: set `attack: 0.95`, `decay: 0.6`.
@@ -176,5 +202,6 @@ Typical music sits well below 0: bass around -20 dB, treble around -65 dB.
 - **Bars look dead at the top end**: lower `db_floor` (quiet treble is below it).
 - **Bars pegged at full, blacking out between beats**: raise `db_ceiling` and
   drop `scale` toward `1.0` — a high gamma on a clipped signal is a cliff.
-- **No peaks, cleaner look**: `peaks: false` or `--no-peaks`.
+- **No peaks, cleaner look**: `peaks: false` or `--no-peaks`. To change only one device,
+  use `--no-panel-peaks` or `--no-keyboard-peaks`.
 - **7 bars with gaps**: `num_bars: 7` — the two rightmost columns will stay dark.

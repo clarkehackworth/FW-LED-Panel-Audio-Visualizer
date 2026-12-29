@@ -153,6 +153,108 @@ def test_keyboard_scroll():
     assert frames[-1].max() == 0
 
 
+def test_keyboard_peaks():
+    """One key per bar marks the peak, holds, then falls back to the base."""
+    ns = _load()
+    make = lambda style, **k: ns["KeyboardOutput"](style, 0.6, 30, peaks=(3, 1.0, 5.0), **k)
+    quiet, bass = np.zeros(34), np.zeros(34)
+    bass[0] = 1.0
+
+    kb = make("mirror")                                   # horizontal
+    draw = lambda l, r: kb.render_sides(l, r, 0.0)[:, 0]
+    draw(bass, quiet)
+    depths = []
+    for _ in range(40):
+        lit = np.flatnonzero(draw(quiet, quiet))
+        assert len(lit) <= 1 and all(kb._is_left[lit]) and all(kb._row[lit] == 0)
+        depths += list(kb._depth[lit])
+    assert depths[0] == depths[1] > 0.8 and depths[-1] < 0.1   # held, then fell
+    assert depths == sorted(depths, reverse=True)
+    assert len(lit) == 0                                  # and disappears
+
+    kb = make("bars")                                     # vertical
+    kb.render(bass)
+    rows = []
+    for _ in range(40):
+        frame = kb.render(quiet)
+        lit = np.flatnonzero(frame)
+        assert len(lit) <= 1 and all(frame[lit] >= ns["KEY_COLORS"])   # white
+        rows += list(kb._row[lit])
+    assert rows[0] == rows[1] == 0 and rows[-1] == 5 and rows == sorted(rows)
+    assert len(lit) == 0
+
+    # Gamma shortens bars but not peaks, so peaks stay visible past the tip
+    kb = make("mirror", scale=2.0)
+    frame = kb.render_sides(np.full(34, 0.7), quiet, 0.0)[:, 0].astype(int)
+    assert (frame[kb._is_left & (kb._depth > 0.62)] == 255).sum() == 6
+
+    # Every peak position on every bar has its own row and side
+    for style in ("mirror", "bars"):
+        kb = make(style)
+        for bar, leds in enumerate(kb._peak_led):
+            if style == "mirror":
+                assert set(kb._row[leds]) == {bar % 6} and set(kb._is_left[leds]) == {bar < 6}
+            else:
+                assert list(kb._row[leds]) == [5, 4, 3, 2, 1, 0]
+    for style in ("scroll", "waterfall"):
+        assert make(style)._peak_tracker is None
+
+
+def test_peaks_separate():
+    """Panel and keyboard peaks can be switched independently, by config or flag."""
+    import sys, tempfile, unittest.mock as mock
+    import audio_viz as av
+
+    def run(config, *flags):
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+            f.write(config); f.flush()
+            seen = []
+            with mock.patch.object(sys, "argv", ["audio_viz.py", "-c", f.name, *flags]), \
+                 mock.patch.object(av, "_find_panel_ports", return_value=[]), \
+                 mock.patch.object(av.AudioVisualizer, "run", lambda self: seen.append(self)):
+                av.main()
+        return seen[0]._peaks_enabled, seen[0]._keyboard._peak_tracker is not None
+
+    kb = "keyboard: {enabled: true}\n"
+    assert run(kb) == (True, True)
+    assert run(kb + "visualization: {peaks: false}") == (False, False)      # keyboard follows
+    assert run("keyboard: {enabled: true, peaks: false}") == (True, False)
+    assert run("keyboard: {enabled: true, peaks: true}\nvisualization: {peaks: false}") == (False, True)
+    assert run(kb, "--no-peaks") == (False, False)
+    assert run(kb, "--no-panel-peaks") == (False, True)
+    assert run(kb, "--no-keyboard-peaks") == (True, False)
+    assert run("keyboard: {enabled: true, peaks: true}", "--no-peaks") == (False, False)
+
+
+def test_peak_brightness():
+    """Panels and keyboard have their own peak brightness; dimmer peaks fade as slowly."""
+    import audio_viz as av
+    def make(viz, kb):
+        v = av.AudioVisualizer({"visualization": viz, "keyboard": {"enabled": True, **kb}})
+        one = lambda t: int(t.update(np.ones(len(t._peaks)))[1][0])
+        return one(v._peak_tracker_left), one(v._peak_tracker_right), one(v._keyboard._peak_tracker)
+    assert make({}, {}) == (255, 255, 255)
+    assert make({"peak_brightness": 100}, {}) == (100, 100, 100)       # keyboard follows
+    assert make({"peak_brightness": 100}, {"peak_brightness": 200}) == (100, 100, 200)
+    assert make({}, {"peak_brightness": 0}) == (255, 255, 0)
+    assert make({"peak_brightness": 999}, {"peak_brightness": -5}) == (255, 255, 0)
+
+    dim, full = (av.PeakTracker(1, 3, 1.0, 10.0, b) for b in (100, 255))
+    seen = [(dim.update(np.array([9 * (i == 0)]))[1][0], full.update(np.array([9 * (i == 0)]))[1][0])
+            for i in range(30)]
+    assert all(abs(d - f * 100 / 255) <= 1 for d, f in seen) and seen[-1] == (0, 0)
+
+    # On the keys: dimmer setting, dimmer peak, in both peak styles
+    for style in ("mirror", "bars"):
+        shown = []
+        for b in (0, 100, 255):
+            kb = av.KeyboardOutput(style, 0.6, 30, scale=8.0, peaks=(3, 1.0, 5.0), peak_brightness=b)
+            lv = np.full(34, 0.6)                         # high gamma: almost no bar
+            frame = kb.render_sides(lv, lv, 0.0)[:, 0] if style == "mirror" else kb.render(lv)
+            shown.append(int(frame.max()))
+        assert shown[0] < shown[1] < shown[2], (style, shown)
+
+
 def test_keyboard_unplug():
     """Losing the keyboard must not stop the visualizer."""
     ns = _load()
@@ -172,5 +274,5 @@ def test_keyboard_unplug():
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
     test_stale_current_index(); test_pactl_cache_keeps_last_good()
-    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_unplug()
+    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_unplug()
     print("ok")

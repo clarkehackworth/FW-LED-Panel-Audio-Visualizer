@@ -29,6 +29,9 @@ keyboard:
                          #             moves in to the center; louder = brighter
                          # waterfall = newest audio on the top row, scrolling down
                          # bars      = bars rising from the bottom row
+  peaks: true            # mirror, bars: show peak keys. If left out, follows visualization.peaks
+  peak_brightness: 255   # 0-255, brightness of a new peak on the keyboard. If left out,
+                         # follows visualization.peak_brightness
   color: white           # mirror, scroll: white, or cycle to move slowly through all colors
   cycle_seconds: 20      # color: cycle: time for one trip through the colors
   fall_seconds: 0.6      # scroll, waterfall: approximate time for audio to cross the keys
@@ -110,7 +113,10 @@ visualization:
   bar_fade_min: 100
 
   # Peak indicators — a bright pixel that stays at the widest recent bar position.
+  # The hold, fall and fade settings also apply to the keyboard; keyboard.peaks turns
+  # its peaks on or off separately, and keyboard.peak_brightness sets their brightness.
   peaks: true
+  peak_brightness: 255   # 0-255, brightness of a new peak on the panels (they have 16 steps)
   peak_hold_frames: 5   # frames to hold at the peak before starting to fall
   peak_fall_speed: 1.0   # columns per frame the peak dot retreats after hold expires
   peak_fade_speed: 10.0   # brightness units per frame the peak dot fades (0-255 scale; 0 = no fade)

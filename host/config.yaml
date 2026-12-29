@@ -31,6 +31,8 @@ keyboard:
                          # bars      = bars rising from the bottom row
   direction: inward      # mirror, scroll: inward = from the outer edges to the center,
                          # outward = from the center to the outer edges
+  freq_start: top        # mirror, scroll: row with the low frequencies, top or bottom.
+                         # If left out, follows left_panel.freq_start
   peaks: true            # mirror, bars: show peak keys. If left out, follows visualization.peaks
   peak_brightness: 255   # 0-255, brightness of a new peak on the keyboard. If left out,
                          # follows visualization.peak_brightness

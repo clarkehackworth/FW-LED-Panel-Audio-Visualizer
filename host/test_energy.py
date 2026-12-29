@@ -123,7 +123,7 @@ def test_keyboard_mirror():
 
     bass = quiet.copy(); bass[0] = 1.0
     assert set(kb._row[lit(bass, bass) > 0]) == {0}
-    kb = make(bass_at_top=False)
+    kb = make(freq_start="bottom")
     assert set(kb._row[lit(bass, bass) > 0]) == {5}
 
     white = make().render_sides(full, full, 3.0)
@@ -281,6 +281,26 @@ def test_keyboard_outward():
     assert where == sorted(where, reverse=True) and where[0] > 0.9 and where[-1] < 0.1, where
 
 
+def test_keyboard_freq_start():
+    """The keyboard has its own setting, and follows the left panel without one."""
+    import audio_viz as av
+    bass = np.zeros(34); bass[0] = 1.0
+
+    def bass_rows(panel, **kb):
+        v = av.AudioVisualizer({"left_panel": panel, "keyboard": {"enabled": True, "peaks": True, **kb}})
+        for _ in range(20):   # long enough for scroll to cross the keys
+            frame = v._keyboard.render_sides(bass, bass, 0.0)[:, 0]
+        return set(v._keyboard._row[frame > 0])
+
+    bottom = {"freq_start": "bottom"}
+    for style in ("mirror", "scroll"):
+        for direction in ("inward", "outward"):
+            k = dict(style=style, direction=direction)
+            assert bass_rows({}, **k) == {0} and bass_rows(bottom, **k) == {5}
+            assert bass_rows({}, freq_start="bottom", **k) == {5}
+            assert bass_rows(bottom, freq_start="top", **k) == {0}
+
+
 def test_panel_direction():
     """Two panels: config directions are used, and follow the side, not the opened port."""
     import unittest.mock as mock
@@ -322,5 +342,5 @@ def test_keyboard_unplug():
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
     test_stale_current_index(); test_pactl_cache_keeps_last_good()
-    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_outward(); test_panel_direction(); test_keyboard_unplug()
+    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_outward(); test_keyboard_freq_start(); test_panel_direction(); test_keyboard_unplug()
     print("ok")

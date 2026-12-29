@@ -195,6 +195,7 @@ These are under `visualization:`. The keyboard has its own settings under `keybo
 | `enabled` | `true` | Send to the keyboard. Off if the `keyboard:` section is missing. |
 | `style` | `mirror` | `mirror`, `scroll`, `waterfall` or `bars`. |
 | `direction` | `inward` | `mirror` and `scroll`: `inward` from the outer edges, or `outward` from the center. |
+| `freq_start` | `top` | `mirror` and `scroll`: put the low frequencies on the `top` or `bottom` row. Follows `left_panel.freq_start` if left out. |
 | `color` | `white` | `mirror` and `scroll`: `white` or `cycle`. |
 | `cycle_seconds` | `20` | Time for one trip through the colours with `color: cycle`. |
 | `fall_seconds` | `0.6` | `scroll` and `waterfall`: approximate time for audio to cross the keys. |

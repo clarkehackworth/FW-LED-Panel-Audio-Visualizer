@@ -261,7 +261,7 @@ class KeyboardOutput:
     """
 
     def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "white",
-                 cycle_seconds: float = 20.0, fade_min: int = 60, bass_at_top: bool = True,
+                 cycle_seconds: float = 20.0, fade_min: int = 60, freq_start: str = "top",
                  scale: float = 1.0, peaks: Optional[tuple[int, float, float]] = None,
                  peak_brightness: int = 255, direction: str = "inward") -> None:
         """peaks: (hold_frames, fall_speed, fade_speed) in panel units, or None for no peaks."""
@@ -269,6 +269,8 @@ class KeyboardOutput:
             raise ValueError(f"keyboard.style must be 'mirror', 'scroll', 'waterfall' or 'bars', not {style!r}")
         if color not in ("white", "cycle"):
             raise ValueError(f"keyboard.color must be 'white' or 'cycle', not {color!r}")
+        if freq_start not in ("top", "bottom"):
+            raise ValueError(f"keyboard.freq_start must be 'top' or 'bottom', not {freq_start!r}")
         if direction not in ("inward", "outward"):
             raise ValueError(f"keyboard.direction must be 'inward' or 'outward', not {direction!r}")
         if cycle_seconds <= 0:
@@ -286,7 +288,7 @@ class KeyboardOutput:
         self._depth = np.where(self._is_left, xy[:, 0], 224 - xy[:, 0]) / 112  # 0 = edge, 1 = center
         if direction == "outward":
             self._depth = 1 - self._depth   # 0 is always where bars start
-        self._band_row = self._row if bass_at_top else KEY_ROWS - 1 - self._row
+        self._band_row = self._row if freq_start == "top" else KEY_ROWS - 1 - self._row
         self._side_history = np.zeros((len(self._history), 2, KEY_ROWS))  # newest first; left, right
         self._side_age = np.rint(self._depth * (len(self._history) - 1)).astype(int)
         self._scale = scale
@@ -1250,7 +1252,7 @@ class AudioVisualizer:
                 peaks=(peak_hold, peak_fall, peak_fade) if kcfg.get("peaks", self._peaks_enabled) else None,
                 direction=kcfg.get("direction", "inward"),
                 peak_brightness=int(kcfg.get("peak_brightness", peak_brightness)),
-                bass_at_top=(cfg.get("left_panel") or {}).get("freq_start", "top") == "top")
+                freq_start=kcfg.get("freq_start", (cfg.get("left_panel") or {}).get("freq_start", "top")))
 
     # ------------------------------------------------------------------
     # FFT bin state helpers

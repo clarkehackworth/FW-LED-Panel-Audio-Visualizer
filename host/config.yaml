@@ -36,7 +36,11 @@ keyboard:
   peaks: true            # mirror, bars: show peak keys. If left out, follows visualization.peaks
   peak_brightness: 255   # 0-255, brightness of a new peak on the keyboard. If left out,
                          # follows visualization.peak_brightness
-  color: white           # mirror, scroll: white, or cycle to move slowly through all colors
+  color: color           # mirror, scroll: color = always color_hex, or
+                         # cycle = start at color_hex and move slowly through all colors
+  color_hex: "#ffffff"   # RGB color; keep the quotes. cycle from white or gray starts at red
+  brightness: 255        # mirror, scroll: 0-255, full brightness: where a bar starts (it fades
+                         # to bar_fade_min at the tip), or the loudest sound in scroll
   cycle_seconds: 20      # color: cycle: time for one trip through the colors
   fall_seconds: 0.6      # scroll, waterfall: approximate time for audio to cross the keys
 

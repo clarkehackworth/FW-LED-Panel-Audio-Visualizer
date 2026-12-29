@@ -43,6 +43,8 @@ import os
 
 import queue
 
+import re
+
 import sys
 
 import threading
@@ -260,15 +262,19 @@ class KeyboardOutput:
     keyboard's normal lighting.
     """
 
-    def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "white",
+    def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "color",
                  cycle_seconds: float = 20.0, fade_min: int = 60, freq_start: str = "top",
                  scale: float = 1.0, peaks: Optional[tuple[int, float, float]] = None,
-                 peak_brightness: int = 255, direction: str = "inward") -> None:
+                 peak_brightness: int = 255, direction: str = "inward",
+                 color_hex: str = "#ffffff", brightness: int = 255) -> None:
         """peaks: (hold_frames, fall_speed, fade_speed) in panel units, or None for no peaks."""
         if style not in ("mirror", "scroll", "waterfall", "bars"):
             raise ValueError(f"keyboard.style must be 'mirror', 'scroll', 'waterfall' or 'bars', not {style!r}")
-        if color not in ("white", "cycle"):
-            raise ValueError(f"keyboard.color must be 'white' or 'cycle', not {color!r}")
+        if color not in ("color", "cycle"):
+            raise ValueError(f"keyboard.color must be 'color' or 'cycle', not {color!r}")
+        # Unquoted, YAML reads #ff8800 as a comment and 112233 as a number
+        if not isinstance(color_hex, str) or not re.fullmatch(r"#?[0-9a-fA-F]{6}", color_hex):
+            raise ValueError(f"keyboard.color_hex must be quoted, like \"#ff8800\", not {color_hex!r}")
         if freq_start not in ("top", "bottom"):
             raise ValueError(f"keyboard.freq_start must be 'top' or 'bottom', not {freq_start!r}")
         if direction not in ("inward", "outward"):
@@ -277,7 +283,10 @@ class KeyboardOutput:
             raise ValueError("keyboard.cycle_seconds must be above 0")
         self._style = style
         self._color = color
+        self._rgb = tuple(c / 255 for c in bytes.fromhex(color_hex.lstrip("#")))
         self._cycle_seconds = cycle_seconds
+        self._cycle_start: Optional[float] = None    # time of the first frame
+        self._brightness = max(0, min(255, brightness)) / 255
         self._fade_min = max(0, min(255, fade_min)) / 255
         self._history = np.zeros((max(KEY_ROWS, round(fall_seconds * fps)), KEY_COLS))
         xy = np.array(key_stream.POSITIONS)
@@ -382,16 +391,24 @@ class KeyboardOutput:
 
         if self._style == "scroll":
             value = np.clip(self._side_history[self._side_age, side, self._band_row], 0, 1)
+            value = value * self._brightness ** 2   # same curve as the bars below
         else:
             length = np.clip(self._side_history[0, side, self._band_row], 0, 1)
             # About 7 keys between edge and center; the key at the tip lights up gradually
             fill = np.clip(length * 8 - self._depth * 7, 0, 1)
             along = np.clip(self._depth / np.maximum(length, 1e-6), 0, 1)
-            value = fill * (1 - along * (1 - self._fade_min))
+            value = fill * (self._brightness - along * max(0, self._brightness - self._fade_min))
             self._add_peaks(value, linear.ravel())
             value = value ** 2   # LED brightness looks compressed to the eye
 
-        rgb = (1, 1, 1) if self._color == "white" else colorsys.hsv_to_rgb(now / self._cycle_seconds % 1, 1, 1)
+        rgb = self._rgb
+        if self._color == "cycle":
+            if self._cycle_start is None:
+                self._cycle_start = now
+            hue, sat, val = colorsys.rgb_to_hsv(*rgb)
+            if sat == 0:                    # white and grays have no hue to cycle
+                sat = val = 1.0
+            rgb = colorsys.hsv_to_rgb((hue + (now - self._cycle_start) / self._cycle_seconds) % 1, sat, val)
         return np.rint(value[:, None] * np.array(rgb) * 255).astype(np.uint8)
 
     def send(self, left: np.ndarray, right: np.ndarray, now: float) -> None:
@@ -1247,7 +1264,8 @@ class AudioVisualizer:
         if kcfg.get("enabled", False):
             self._keyboard = KeyboardOutput(
                 kcfg.get("style", "mirror"), float(kcfg.get("fall_seconds", 0.6)), self._target_fps,
-                color=kcfg.get("color", "white"), cycle_seconds=float(kcfg.get("cycle_seconds", 20)),
+                color=kcfg.get("color", "color"), color_hex=kcfg.get("color_hex", "#ffffff"),
+                brightness=int(kcfg.get("brightness", 255)), cycle_seconds=float(kcfg.get("cycle_seconds", 20)),
                 fade_min=self._bar_fade_min, scale=self._scale,
                 peaks=(peak_hold, peak_fall, peak_fade) if kcfg.get("peaks", self._peaks_enabled) else None,
                 direction=kcfg.get("direction", "inward"),

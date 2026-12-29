@@ -78,7 +78,7 @@ Set `keyboard.enabled` and pick a `keyboard.style`:
 
 | Style | What it shows |
 |---|---|
-| `mirror` | Like the panels: bars grow from the far left and right edges toward the center, one stereo channel per side. Single colour, bright at the edge and fading to `bar_fade_min` at the tip. `color: white`, or `color: cycle` to move through all colours |
+| `mirror` | Like the panels: bars grow from the far left and right edges toward the center, one stereo channel per side. Single colour, bright at the edge and fading to `bar_fade_min` at the tip. `color: color` uses `color_hex`; `color: cycle` starts there and moves through all colours |
 | `scroll` | Same layout and colour options as `mirror`, but new audio appears at both edges and moves in to the center over `fall_seconds`. Louder is brighter |
 | `waterfall` | Newest audio on the top row, scrolling down, bass on the left |
 | `bars` | Bars rising from the bottom row, bass on the left |
@@ -196,7 +196,9 @@ These are under `visualization:`. The keyboard has its own settings under `keybo
 | `style` | `mirror` | `mirror`, `scroll`, `waterfall` or `bars`. |
 | `direction` | `inward` | `mirror` and `scroll`: `inward` from the outer edges, or `outward` from the center. |
 | `freq_start` | `top` | `mirror` and `scroll`: put the low frequencies on the `top` or `bottom` row. Follows `left_panel.freq_start` if left out. |
-| `color` | `white` | `mirror` and `scroll`: `white` or `cycle`. |
+| `color` | `color` | `mirror` and `scroll`: `color` always uses `color_hex`; `cycle` starts there and moves through all colours. |
+| `color_hex` | `"#ffffff"` | The colour as RGB hex. Keep the quotes, because YAML reads a bare `#` as a comment. With `cycle`, white and grays start at red. |
+| `brightness` | `255` | `mirror` and `scroll`: full brightness, 0-255. A `mirror` bar starts at this and fades to `bar_fade_min`; in `scroll` it is the loudest sound. Peaks use `peak_brightness`. |
 | `cycle_seconds` | `20` | Time for one trip through the colours with `color: cycle`. |
 | `fall_seconds` | `0.6` | `scroll` and `waterfall`: approximate time for audio to cross the keys. |
 | `peaks` | `true` | `mirror` and `bars`: show peak keys. Follows `visualization.peaks` if left out. |

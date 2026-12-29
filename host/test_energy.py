@@ -133,6 +133,26 @@ def test_keyboard_mirror():
     colors = [tuple(int(c) for c in kb.render_sides(full, full, t)[edge]) for t in (0, 3, 6, 9)]
     assert colors == [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 0)], colors
 
+    rgb = lambda kb, t=0.0: tuple(int(c) for c in kb.render_sides(full, full, t)[edge])
+    assert rgb(make(color_hex="#ff8000")) == (255, 128, 0)
+    kb = make(color="cycle", cycle_seconds=9, color_hex="0000ff")
+    assert [rgb(kb, t) for t in (100, 103)] == [(0, 0, 255), (255, 0, 0)]   # starts at the hex
+    for bad in (None, 112233, "#fff", "white"):
+        try:
+            make(color_hex=bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+    for style in ("mirror", "scroll"):                    # brightness = the brightest key
+        for b in (0, 128, 255):
+            kb = ns["KeyboardOutput"](style, 0.6, 30, brightness=b)
+            for _ in range(20):
+                frame = kb.render_sides(full, full, 0.0)
+            assert frame.max() == round((b / 255) ** 2 * 255), (style, b, frame.max())
+    dim = make(brightness=40, fade_min=60).render_sides(full, full, 0.0)
+    assert dim.min() == dim.max()                         # the tip is never brighter than the start
+
 
 def test_keyboard_scroll():
     """A short sound starts at both edges and moves to the center, then leaves."""

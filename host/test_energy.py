@@ -105,7 +105,7 @@ def test_keyboard_mirror():
     ns = _load()
     make = lambda **k: ns["KeyboardOutput"]("mirror", 0.6, 30, **k)
     kb, quiet, full = make(), np.zeros(34), np.ones(34)
-    lit = lambda l, r: kb.render_mirror(l, r, 0.0)[:, 0].astype(int)
+    lit = lambda l, r: kb.render_sides(l, r, 0.0)[:, 0].astype(int)
 
     assert lit(quiet, quiet).max() == 0
     assert lit(full, full).min() > 0                      # reaches the center
@@ -126,12 +126,31 @@ def test_keyboard_mirror():
     kb = make(bass_at_top=False)
     assert set(kb._row[lit(bass, bass) > 0]) == {5}
 
-    white = make().render_mirror(full, full, 3.0)
+    white = make().render_sides(full, full, 3.0)
     assert (white[:, 0] == white[:, 1]).all() and (white[:, 1] == white[:, 2]).all()
     kb = make(color="cycle", cycle_seconds=9)
     edge = int(np.argmin(kb._depth))
-    colors = [tuple(int(c) for c in kb.render_mirror(full, full, t)[edge]) for t in (0, 3, 6, 9)]
+    colors = [tuple(int(c) for c in kb.render_sides(full, full, t)[edge]) for t in (0, 3, 6, 9)]
     assert colors == [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 0)], colors
+
+
+def test_keyboard_scroll():
+    """A short sound starts at both edges and moves to the center, then leaves."""
+    ns = _load()
+    kb = ns["KeyboardOutput"]("scroll", 0.6, 30)
+    quiet, bass = np.zeros(34), np.zeros(34)
+    bass[0] = 1.0
+    frames = [kb.render_sides(bass if i == 0 else quiet, bass * 0.5 if i == 0 else quiet, 0.0)[:, 0]
+              for i in range(19)]
+    top = kb._row == 0
+    assert all((f[~top] == 0).all() for f in frames)       # bass stays in its row
+    for side, level in ((kb._is_left, 255), (~kb._is_left, 128)):
+        depths = [kb._depth[side & (f > 0)].mean() for f in frames if f[side].any()]
+        assert depths == sorted(depths) and depths[0] < 0.1 and depths[-1] > 0.8, depths
+        assert {int(v) for f in frames for v in f[side]} == {0, level}   # loudness = brightness
+        hits = sum((f[side & top] > 0).astype(int) for f in frames)
+        assert (hits == 1).all()                           # passes every key once
+    assert frames[-1].max() == 0
 
 
 def test_keyboard_unplug():
@@ -153,5 +172,5 @@ def test_keyboard_unplug():
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
     test_stale_current_index(); test_pactl_cache_keeps_last_good()
-    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_unplug()
+    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_unplug()
     print("ok")

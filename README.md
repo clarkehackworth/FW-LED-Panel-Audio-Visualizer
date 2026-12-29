@@ -75,6 +75,7 @@ Set `keyboard.enabled` and pick a `keyboard.style`:
 | Style | What it shows |
 |---|---|
 | `mirror` | Like the panels: bars grow from the far left and right edges toward the center, one stereo channel per side. Single colour, bright at the edge and fading to `bar_fade_min` at the tip. `color: white`, or `color: cycle` to move through all colours |
+| `scroll` | Same layout and colour options as `mirror`, but new audio appears at both edges and moves in to the center over `fall_seconds`. Louder is brighter |
 | `waterfall` | Newest audio on the top row, scrolling down, bass on the left |
 | `bars` | Bars rising from the bottom row, bass on the left |
 

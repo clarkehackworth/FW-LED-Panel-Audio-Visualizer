@@ -25,11 +25,13 @@ keyboard:
   enabled: true
   style: mirror          # mirror    = like the panels: bars grow from the far left and
                          #             right edges toward the center (left/right channel)
+                         # scroll    = same layout, but new audio appears at both edges and
+                         #             moves in to the center; louder = brighter
                          # waterfall = newest audio on the top row, scrolling down
                          # bars      = bars rising from the bottom row
-  color: white           # mirror: white, or cycle to move slowly through all colors
-  cycle_seconds: 20      # mirror + cycle: time for one trip through the colors
-  fall_seconds: 0.6      # waterfall: approximate time to travel from top to bottom row
+  color: white           # mirror, scroll: white, or cycle to move slowly through all colors
+  cycle_seconds: 20      # color: cycle: time for one trip through the colors
+  fall_seconds: 0.6      # scroll, waterfall: approximate time for audio to cross the keys
 
 # ── Audio source ──────────────────────────────────────────────────────────────
 audio:

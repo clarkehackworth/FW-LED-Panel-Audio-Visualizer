@@ -245,7 +245,9 @@ class KeyboardOutput:
     "mirror" continues the LED panels: each row is a group of bands, with left
     channel bars growing from the far left edge toward the center and right channel
     bars from the far right. It uses one colour, bright at the edge and fading to
-    the bar tip. The other styles have bass on the left: "waterfall" puts the newest
+    the bar tip. "scroll" has the same layout and colour, but shows loudness as
+    brightness: new audio appears at both edges and moves in to the center.
+    The other styles have bass on the left: "waterfall" puts the newest
     audio on the top row and scrolls it down; "bars" rises from the bottom row.
     After a few silent seconds it stops sending, and the firmware returns to the
     keyboard's normal lighting.
@@ -253,8 +255,8 @@ class KeyboardOutput:
 
     def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "white",
                  cycle_seconds: float = 20.0, fade_min: int = 60, bass_at_top: bool = True) -> None:
-        if style not in ("mirror", "waterfall", "bars"):
-            raise ValueError(f"keyboard.style must be 'mirror', 'waterfall' or 'bars', not {style!r}")
+        if style not in ("mirror", "scroll", "waterfall", "bars"):
+            raise ValueError(f"keyboard.style must be 'mirror', 'scroll', 'waterfall' or 'bars', not {style!r}")
         if color not in ("white", "cycle"):
             raise ValueError(f"keyboard.color must be 'white' or 'cycle', not {color!r}")
         if cycle_seconds <= 0:
@@ -271,6 +273,8 @@ class KeyboardOutput:
         self._is_left = xy[:, 0] < 112
         self._depth = np.where(self._is_left, xy[:, 0], 224 - xy[:, 0]) / 112  # 0 = edge, 1 = center
         self._band_row = self._row if bass_at_top else KEY_ROWS - 1 - self._row
+        self._side_history = np.zeros((len(self._history), 2, KEY_ROWS))  # newest first; left, right
+        self._side_age = np.rint(self._depth * (len(self._history) - 1)).astype(int)
         self._last_sound = 0.0
         self._kb: Optional[key_stream.KeyStream] = None
         self._last_error = ""
@@ -308,31 +312,35 @@ class KeyboardOutput:
             value = fill * height / KEY_ROWS
         return np.rint(np.clip(value, 0, 1) * 255).astype(np.uint8)
 
-    def render_mirror(self, left: np.ndarray, right: np.ndarray, now: float) -> np.ndarray:
+    def render_sides(self, left: np.ndarray, right: np.ndarray, now: float) -> np.ndarray:
         """Turn per-channel band levels (0-1, bass first) into one (r, g, b) per LED."""
         starts = np.arange(KEY_ROWS) * len(left) // KEY_ROWS
-        rows_l = np.maximum.reduceat(left, starts)
-        rows_r = np.maximum.reduceat(right, starts)
-        length = np.clip(np.where(self._is_left, rows_l[self._band_row], rows_r[self._band_row]), 0, 1)
+        self._side_history = np.roll(self._side_history, 1, axis=0)
+        self._side_history[0] = [np.maximum.reduceat(ch, starts) for ch in (left, right)]
+        side = np.where(self._is_left, 0, 1)
 
-        # About 7 keys from edge to center; the key at the tip lights up gradually
-        fill = np.clip(length * 8 - self._depth * 7, 0, 1)
-        along = np.clip(self._depth / np.maximum(length, 1e-6), 0, 1)
-        shade = 1 - along * (1 - self._fade_min)
-        value = fill * shade ** 2   # squared: LED brightness looks compressed to the eye
+        if self._style == "scroll":
+            value = np.clip(self._side_history[self._side_age, side, self._band_row], 0, 1)
+        else:
+            length = np.clip(self._side_history[0, side, self._band_row], 0, 1)
+            # About 7 keys from edge to center; the key at the tip lights up gradually
+            fill = np.clip(length * 8 - self._depth * 7, 0, 1)
+            along = np.clip(self._depth / np.maximum(length, 1e-6), 0, 1)
+            shade = 1 - along * (1 - self._fade_min)
+            value = fill * shade ** 2   # squared: LED brightness looks compressed to the eye
 
         rgb = (1, 1, 1) if self._color == "white" else colorsys.hsv_to_rgb(now / self._cycle_seconds % 1, 1, 1)
         return np.rint(value[:, None] * np.array(rgb) * 255).astype(np.uint8)
 
     def send(self, left: np.ndarray, right: np.ndarray, now: float) -> None:
-        mirror = self._style == "mirror"
-        frame = self.render_mirror(left, right, now) if mirror else self.render((left + right) / 2)
+        sides = self._style in ("mirror", "scroll")
+        frame = self.render_sides(left, right, now) if sides else self.render((left + right) / 2)
         if max(left.max(), right.max()) > KEY_IDLE_LEVEL:
             self._last_sound = now
         if self._kb is None or now - self._last_sound > KEY_IDLE_SECONDS:
             return
         try:
-            if mirror:
+            if sides:
                 self._kb.rgb(frame.tolist())
             else:
                 self._kb.indexed(frame.tolist())

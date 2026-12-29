@@ -3,7 +3,7 @@
 Framework LED Matrix Audio Visualizer
 ======================================
 Captures system audio playback and streams real-time FFT bar-graph data to
-one or two Framework LED matrix panels.
+one or two Framework LED matrix panels, and optionally the RGB keyboard.
 
 Requires custom firmware built with firmware/setup.sh.
 
@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import argparse
 
+import colorsys
+
 import os
 
 import queue
@@ -58,6 +60,8 @@ import serial.tools.list_ports
 import sounddevice as sd
 
 import yaml
+
+import key_stream
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +227,125 @@ class Panel:
         self._connected = False
         if self._ser and self._ser.is_open:
             self._ser.close()
+
+
+# ---------------------------------------------------------------------------
+# Keyboard
+# ---------------------------------------------------------------------------
+
+KEY_ROWS = 6
+KEY_COLS = 15   # approximate; key rows are staggered
+KEY_IDLE_LEVEL = 0.02     # below this everywhere counts as silence
+KEY_IDLE_SECONDS = 3.0
+
+
+class KeyboardOutput:
+    """Shows the spectrum on a Framework 16 RGB keyboard with key_stream firmware.
+
+    "mirror" continues the LED panels: each row is a group of bands, with left
+    channel bars growing from the far left edge toward the center and right channel
+    bars from the far right. It uses one colour, bright at the edge and fading to
+    the bar tip. The other styles have bass on the left: "waterfall" puts the newest
+    audio on the top row and scrolls it down; "bars" rises from the bottom row.
+    After a few silent seconds it stops sending, and the firmware returns to the
+    keyboard's normal lighting.
+    """
+
+    def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "white",
+                 cycle_seconds: float = 20.0, fade_min: int = 60, bass_at_top: bool = True) -> None:
+        if style not in ("mirror", "waterfall", "bars"):
+            raise ValueError(f"keyboard.style must be 'mirror', 'waterfall' or 'bars', not {style!r}")
+        if color not in ("white", "cycle"):
+            raise ValueError(f"keyboard.color must be 'white' or 'cycle', not {color!r}")
+        if cycle_seconds <= 0:
+            raise ValueError("keyboard.cycle_seconds must be above 0")
+        self._style = style
+        self._color = color
+        self._cycle_seconds = cycle_seconds
+        self._fade_min = max(0, min(255, fade_min)) / 255
+        self._history = np.zeros((max(KEY_ROWS, round(fall_seconds * fps)), KEY_COLS))
+        xy = np.array(key_stream.POSITIONS)
+        self._col = np.rint(xy[:, 0] / 224 * (KEY_COLS - 1)).astype(int)
+        self._row = np.rint(xy[:, 1] / 64 * (KEY_ROWS - 1)).astype(int)  # 0 = top
+        self._age = self._row * (len(self._history) - 1) // (KEY_ROWS - 1)
+        self._is_left = xy[:, 0] < 112
+        self._depth = np.where(self._is_left, xy[:, 0], 224 - xy[:, 0]) / 112  # 0 = edge, 1 = center
+        self._band_row = self._row if bass_at_top else KEY_ROWS - 1 - self._row
+        self._last_sound = 0.0
+        self._kb: Optional[key_stream.KeyStream] = None
+        self._last_error = ""
+
+    def try_connect(self) -> None:
+        """Connect if needed. Prints each distinct problem once, so it can be polled."""
+        if self._kb is not None:
+            return
+        try:
+            self._kb = key_stream.KeyStream()
+            self._kb.palette(key_stream.rainbow())
+            self._last_error = ""
+            print(f"  Keyboard: connected ({self._style})")
+        except (OSError, RuntimeError) as exc:
+            self._drop(str(exc))
+
+    def _drop(self, error: str) -> None:
+        self.close()
+        if error != self._last_error:
+            print(f"  Keyboard: {error} — will retry")
+            self._last_error = error
+
+    def render(self, levels: np.ndarray) -> np.ndarray:
+        """Turn band levels (0-1, bass first) into one palette index per LED."""
+        # Loudest band in each column, so no band is skipped
+        starts = np.arange(KEY_COLS) * len(levels) // KEY_COLS
+        cols = np.maximum.reduceat(levels, starts)
+        self._history = np.roll(self._history, 1, axis=0)
+        self._history[0] = cols
+        if self._style == "waterfall":
+            value = self._history[self._age, self._col]
+        else:
+            height = KEY_ROWS - self._row   # 1 = bottom row
+            fill = np.clip(cols[self._col] * KEY_ROWS - (height - 1), 0, 1)
+            value = fill * height / KEY_ROWS
+        return np.rint(np.clip(value, 0, 1) * 255).astype(np.uint8)
+
+    def render_mirror(self, left: np.ndarray, right: np.ndarray, now: float) -> np.ndarray:
+        """Turn per-channel band levels (0-1, bass first) into one (r, g, b) per LED."""
+        starts = np.arange(KEY_ROWS) * len(left) // KEY_ROWS
+        rows_l = np.maximum.reduceat(left, starts)
+        rows_r = np.maximum.reduceat(right, starts)
+        length = np.clip(np.where(self._is_left, rows_l[self._band_row], rows_r[self._band_row]), 0, 1)
+
+        # About 7 keys from edge to center; the key at the tip lights up gradually
+        fill = np.clip(length * 8 - self._depth * 7, 0, 1)
+        along = np.clip(self._depth / np.maximum(length, 1e-6), 0, 1)
+        shade = 1 - along * (1 - self._fade_min)
+        value = fill * shade ** 2   # squared: LED brightness looks compressed to the eye
+
+        rgb = (1, 1, 1) if self._color == "white" else colorsys.hsv_to_rgb(now / self._cycle_seconds % 1, 1, 1)
+        return np.rint(value[:, None] * np.array(rgb) * 255).astype(np.uint8)
+
+    def send(self, left: np.ndarray, right: np.ndarray, now: float) -> None:
+        mirror = self._style == "mirror"
+        frame = self.render_mirror(left, right, now) if mirror else self.render((left + right) / 2)
+        if max(left.max(), right.max()) > KEY_IDLE_LEVEL:
+            self._last_sound = now
+        if self._kb is None or now - self._last_sound > KEY_IDLE_SECONDS:
+            return
+        try:
+            if mirror:
+                self._kb.rgb(frame.tolist())
+            else:
+                self._kb.indexed(frame.tolist())
+        except OSError as exc:
+            self._drop(f"lost ({exc})")
+
+    def close(self) -> None:
+        if self._kb is not None:
+            try:
+                self._kb.__exit__()   # restores normal lighting
+            except OSError:
+                pass   # unplugged
+            self._kb = None
 
 
 # ---------------------------------------------------------------------------
@@ -1044,6 +1167,15 @@ class AudioVisualizer:
             else:
                 self._right_panel = panel
 
+        kcfg = cfg.get("keyboard") or {}
+        self._keyboard: Optional[KeyboardOutput] = None
+        if kcfg.get("enabled", False):
+            self._keyboard = KeyboardOutput(
+                kcfg.get("style", "mirror"), float(kcfg.get("fall_seconds", 0.6)), self._target_fps,
+                color=kcfg.get("color", "white"), cycle_seconds=float(kcfg.get("cycle_seconds", 20)),
+                fade_min=self._bar_fade_min,
+                bass_at_top=(cfg.get("left_panel") or {}).get("freq_start", "top") == "top")
+
     # ------------------------------------------------------------------
     # FFT bin state helpers
     # ------------------------------------------------------------------
@@ -1591,11 +1723,12 @@ class AudioVisualizer:
     # ------------------------------------------------------------------
 
     def run(self) -> None:
-        if not self._panels:
-            print("ERROR: no panels configured. Set left_panel.port / right_panel.port in config.yaml")
+        if not self._panels and self._keyboard is None:
+            print("ERROR: no outputs configured. Set left_panel.port / right_panel.port "
+                  "or keyboard.enabled in config.yaml")
             sys.exit(1)
 
-        print("Connecting to panels...")
+        print("Connecting to outputs...")
         all_ports = _find_panel_ports()
         claimed: set[str] = set()
         for panel in self._panels:
@@ -1646,6 +1779,8 @@ class AudioVisualizer:
                 if now - last_reconnect_check >= _RECONNECT_INTERVAL:
                     last_reconnect_check = now
                     self._reconnect_panels()
+                    if self._keyboard:
+                        self._keyboard.try_connect()
 
                 # Detect default-sink changes (headphones plugged in, sleep/wake,
                 # Bluetooth) and rebuild capture so the new output monitor — which
@@ -1746,6 +1881,9 @@ class AudioVisualizer:
                     self._left_panel.send_eq(h_l, p_l, b_l)
                 if self._right_panel:
                     self._right_panel.send_eq(h_r, p_r, b_r)
+                if self._keyboard:
+                    self._keyboard.send(self._smooth_left ** self._scale,
+                                        self._smooth_right ** self._scale, now)
 
         except KeyboardInterrupt:
             print("\nStopping...")
@@ -1761,6 +1899,8 @@ class AudioVisualizer:
                     pass
             for panel in self._panels:
                 panel.close()
+            if self._keyboard:
+                self._keyboard.close()
             # Stop the monitor thread
             if monitor is not None:
                 monitor.stop()

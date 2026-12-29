@@ -78,7 +78,80 @@ def test_pactl_cache_keeps_last_good():
         subprocess.run = orig
 
 
+def test_keyboard_render():
+    """Bass is on the left; waterfall moves down; bars rise from the bottom."""
+    ns = _load()
+    bass = np.zeros(34); bass[0] = 1.0
+    quiet = np.zeros(34)
+
+    kb = ns["KeyboardOutput"]("waterfall", 0.6, 30)
+    first = kb.render(bass)
+    assert set(kb._row[first > 0]) == {0} and set(kb._col[first > 0]) == {0}
+    seen = [set(kb._row[kb.render(quiet) > 0]) for _ in range(20)]
+    assert [r for s in seen for r in s] == [1, 2, 3, 4, 5], seen
+
+    kb = ns["KeyboardOutput"]("bars", 0.6, 30)
+    assert set(kb._row[kb.render(bass * 0.5) > 0]) == {3, 4, 5}
+    assert kb.render(np.ones(34)).min() > 0
+    for n in range(1, 35):   # any num_bars, and no band is lost
+        for band in range(n):
+            one = np.zeros(n); one[band] = 1.0
+            # not == 255: the top row has fewer keys than there are columns
+            assert kb.render(one).max() > 0, (n, band)
+
+
+def test_keyboard_mirror():
+    """Bars grow from both outer edges to the center, one channel per side."""
+    ns = _load()
+    make = lambda **k: ns["KeyboardOutput"]("mirror", 0.6, 30, **k)
+    kb, quiet, full = make(), np.zeros(34), np.ones(34)
+    lit = lambda l, r: kb.render_mirror(l, r, 0.0)[:, 0].astype(int)
+
+    assert lit(quiet, quiet).max() == 0
+    assert lit(full, full).min() > 0                      # reaches the center
+    left = lit(full, quiet)
+    assert (left[kb._is_left] > 0).all() and (left[~kb._is_left] == 0).all()
+
+    half = lit(full * 0.5, full * 0.5)                    # outer half only
+    assert (half[kb._depth < 0.4] > 0).all() and (half[kb._depth > 0.6] == 0).all()
+    before = np.zeros(97, int)
+    for step in range(101):                               # louder never darkens a key
+        after = lit(full * step / 100, full * step / 100)
+        assert (after >= before).all(); before = after
+    order = np.argsort(kb._depth)                         # bright edge, dim tip
+    assert (np.diff(before[order]) <= 0).all() and before.max() == 255
+
+    bass = quiet.copy(); bass[0] = 1.0
+    assert set(kb._row[lit(bass, bass) > 0]) == {0}
+    kb = make(bass_at_top=False)
+    assert set(kb._row[lit(bass, bass) > 0]) == {5}
+
+    white = make().render_mirror(full, full, 3.0)
+    assert (white[:, 0] == white[:, 1]).all() and (white[:, 1] == white[:, 2]).all()
+    kb = make(color="cycle", cycle_seconds=9)
+    edge = int(np.argmin(kb._depth))
+    colors = [tuple(int(c) for c in kb.render_mirror(full, full, t)[edge]) for t in (0, 3, 6, 9)]
+    assert colors == [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 0)], colors
+
+
+def test_keyboard_unplug():
+    """Losing the keyboard must not stop the visualizer."""
+    ns = _load()
+
+    class Gone:
+        def indexed(self, _): raise OSError("No such device")
+        def __exit__(self, *_): raise OSError("No such device")
+
+    kb = ns["KeyboardOutput"]("waterfall", 0.6, 30)
+    kb._kb = Gone()
+    kb.send(np.ones(34), np.ones(34), 1.0)
+    assert kb._kb is None
+    kb.send(np.ones(34), np.ones(34), 2.0)
+    kb.close()
+
+
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
     test_stale_current_index(); test_pactl_cache_keeps_last_good()
+    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_unplug()
     print("ok")

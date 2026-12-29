@@ -66,6 +66,21 @@ Edit `host/config.yaml`:
 - Adjust `num_bars`, `freq_min/max`, `target_fps` to taste; see
   [Tuning tips](#tuning-tips) for the dB range and smoothing settings.
 
+#### Keyboard (optional, Linux)
+
+The spectrum can also be shown on a Framework 16 RGB (ANSI) keyboard running the
+`main` branch of [this QMK fork](https://github.com/clarkehackworth/qmk_firmware).
+Set `keyboard.enabled` and pick a `keyboard.style`:
+
+| Style | What it shows |
+|---|---|
+| `mirror` | Like the panels: bars grow from the far left and right edges toward the center, one stereo channel per side. Single colour, bright at the edge and fading to `bar_fade_min` at the tip. `color: white`, or `color: cycle` to move through all colours |
+| `waterfall` | Newest audio on the top row, scrolling down, bass on the left |
+| `bars` | Bars rising from the bottom row, bass on the left |
+
+After three silent seconds, or when the program exits, the normal keyboard lighting returns.
+`python3 host/key_stream.py info` checks whether the firmware supports it.
+
 #### Audio source
 
 **Linux** — `audio.source: auto` finds the first PipeWire/PulseAudio `.monitor`
@@ -134,6 +149,7 @@ ledpanels/
 │   └── inputmodule-rs/   # created by setup.sh
 └── host/
     ├── audio_viz.py      # main script
+    ├── key_stream.py     # keyboard streaming (copied from the QMK fork)
     ├── config.yaml       # runtime configuration
     └── requirements.txt
 ```

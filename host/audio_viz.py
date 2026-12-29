@@ -238,7 +238,7 @@ class Panel:
 
 KEY_ROWS = 6
 KEY_COLS = 15   # approximate; key rows are staggered
-KEY_DEPTH = 8   # peak positions from the outer edge to the center
+KEY_DEPTH = 8   # peak positions from where a mirror bar starts to its far end
 KEY_COLORS = 224          # palette entries for the rainbow; the rest are white shades for peaks
 KEY_IDLE_LEVEL = 0.02     # below this everywhere counts as silence
 KEY_IDLE_SECONDS = 3.0
@@ -252,6 +252,7 @@ class KeyboardOutput:
     bars from the far right. It uses one colour, bright at the edge and fading to
     the bar tip. "scroll" has the same layout and colour, but shows loudness as
     brightness: new audio appears at both edges and moves in to the center.
+    Direction "outward" reverses both, so they start in the center.
     The other styles have bass on the left: "waterfall" puts the newest
     audio on the top row and scrolls it down; "bars" rises from the bottom row.
     "mirror" and "bars" also show a falling peak key above each bar.
@@ -262,12 +263,14 @@ class KeyboardOutput:
     def __init__(self, style: str, fall_seconds: float, fps: int, color: str = "white",
                  cycle_seconds: float = 20.0, fade_min: int = 60, bass_at_top: bool = True,
                  scale: float = 1.0, peaks: Optional[tuple[int, float, float]] = None,
-                 peak_brightness: int = 255) -> None:
+                 peak_brightness: int = 255, direction: str = "inward") -> None:
         """peaks: (hold_frames, fall_speed, fade_speed) in panel units, or None for no peaks."""
         if style not in ("mirror", "scroll", "waterfall", "bars"):
             raise ValueError(f"keyboard.style must be 'mirror', 'scroll', 'waterfall' or 'bars', not {style!r}")
         if color not in ("white", "cycle"):
             raise ValueError(f"keyboard.color must be 'white' or 'cycle', not {color!r}")
+        if direction not in ("inward", "outward"):
+            raise ValueError(f"keyboard.direction must be 'inward' or 'outward', not {direction!r}")
         if cycle_seconds <= 0:
             raise ValueError("keyboard.cycle_seconds must be above 0")
         self._style = style
@@ -281,6 +284,8 @@ class KeyboardOutput:
         self._age = self._row * (len(self._history) - 1) // (KEY_ROWS - 1)
         self._is_left = xy[:, 0] < 112
         self._depth = np.where(self._is_left, xy[:, 0], 224 - xy[:, 0]) / 112  # 0 = edge, 1 = center
+        if direction == "outward":
+            self._depth = 1 - self._depth   # 0 is always where bars start
         self._band_row = self._row if bass_at_top else KEY_ROWS - 1 - self._row
         self._side_history = np.zeros((len(self._history), 2, KEY_ROWS))  # newest first; left, right
         self._side_age = np.rint(self._depth * (len(self._history) - 1)).astype(int)
@@ -377,7 +382,7 @@ class KeyboardOutput:
             value = np.clip(self._side_history[self._side_age, side, self._band_row], 0, 1)
         else:
             length = np.clip(self._side_history[0, side, self._band_row], 0, 1)
-            # About 7 keys from edge to center; the key at the tip lights up gradually
+            # About 7 keys between edge and center; the key at the tip lights up gradually
             fill = np.clip(length * 8 - self._depth * 7, 0, 1)
             along = np.clip(self._depth / np.maximum(length, 1e-6), 0, 1)
             value = fill * (1 - along * (1 - self._fade_min))
@@ -1218,6 +1223,7 @@ class AudioVisualizer:
         self._panels: list[Panel] = []
         self._left_panel:  Optional[Panel] = None
         self._right_panel: Optional[Panel] = None
+        self._direction_set = {s for s in ("left_panel", "right_panel") if "direction" in (cfg.get(s) or {})}
         for side in ("left_panel", "right_panel"):
             pcfg = cfg.get(side, {})
             port = pcfg.get("port")
@@ -1242,6 +1248,7 @@ class AudioVisualizer:
                 color=kcfg.get("color", "white"), cycle_seconds=float(kcfg.get("cycle_seconds", 20)),
                 fade_min=self._bar_fade_min, scale=self._scale,
                 peaks=(peak_hold, peak_fall, peak_fade) if kcfg.get("peaks", self._peaks_enabled) else None,
+                direction=kcfg.get("direction", "inward"),
                 peak_brightness=int(kcfg.get("peak_brightness", peak_brightness)),
                 bass_at_top=(cfg.get("left_panel") or {}).get("freq_start", "top") == "top")
 
@@ -1791,6 +1798,24 @@ class AudioVisualizer:
     # Main loop
     # ------------------------------------------------------------------
 
+    def _assign_sides(self) -> None:
+        """With two panels, the lower port is the left one. Give each its side's settings.
+
+        Ports can be renumbered, so the panel opened for left_panel may be the right one.
+        """
+        if len(self._panels) != 2:
+            return
+        flags = [self._left_panel._flags, self._right_panel._flags]
+        # Without a configured direction: left = right-to-left, right = left-to-right
+        for i, (side, bit) in enumerate((("left_panel", 1), ("right_panel", 0))):
+            if side not in self._direction_set:
+                flags[i] = (flags[i] & ~0x01) | bit
+        self._left_panel, self._right_panel = sorted(self._panels, key=lambda p: p.port)
+        for panel, new_flags in zip((self._left_panel, self._right_panel), flags):
+            if new_flags != panel._flags:
+                panel._flags = new_flags
+                panel._send_config()
+
     def run(self) -> None:
         if not self._panels and self._keyboard is None:
             print("ERROR: no outputs configured. Set left_panel.port / right_panel.port "
@@ -1814,18 +1839,7 @@ class AudioVisualizer:
                 print(f"  Note: {panel._configured_port} not found; auto-assigned to {panel.port}")
             claimed.add(panel.port)
 
-        # Assign left/right roles and bar directions by port sort order:
-        # lower port → left panel (right-to-left bars), higher → right panel (left-to-right bars)
-        if len(self._panels) == 2:
-            sorted_panels = sorted(self._panels, key=lambda p: p.port)
-            dir_bits = [1, 0]  # lower=right-to-left, higher=left-to-right
-            for panel, dir_bit in zip(sorted_panels, dir_bits):
-                new_flags = (panel._flags & ~0x01) | dir_bit
-                if new_flags != panel._flags:
-                    panel._flags = new_flags
-                    panel._send_config()
-            self._left_panel  = sorted_panels[0]
-            self._right_panel = sorted_panels[1]
+        self._assign_sides()
 
         frame_interval = 1.0 / self._target_fps
 

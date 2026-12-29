@@ -7,13 +7,13 @@
 
 left_panel:
   port: /dev/ttyACM1
-  direction: right        # bars extend left-to-right
+  direction: left         # the way bars grow (with mirror: true)
   mirror: true           # flip bar direction (makes this panel a mirror image of right)
   freq_start: top        # low frequencies at top column, high at bottom
 
 right_panel:
   port: /dev/ttyACM0
-  direction: left        # bars extend left-to-right
+  direction: right        # the way bars grow (with mirror: true)
   mirror: true
   freq_start: top        # low frequencies at top column, high at bottom
 
@@ -29,6 +29,8 @@ keyboard:
                          #             moves in to the center; louder = brighter
                          # waterfall = newest audio on the top row, scrolling down
                          # bars      = bars rising from the bottom row
+  direction: inward      # mirror, scroll: inward = from the outer edges to the center,
+                         # outward = from the center to the outer edges
   peaks: true            # mirror, bars: show peak keys. If left out, follows visualization.peaks
   peak_brightness: 255   # 0-255, brightness of a new peak on the keyboard. If left out,
                          # follows visualization.peak_brightness

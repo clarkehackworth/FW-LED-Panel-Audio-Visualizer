@@ -65,7 +65,8 @@ Edit `host/config.yaml`:
 - Set `left_panel.port` and `right_panel.port` to your panel devices.
   - **Linux**: find them with `ls /dev/ttyACM*` (plug/unplug to identify which is which).
   - **Windows**: find them in Device Manager → Ports (COM & LPT) — look for `COMx`.
-- Set `left_panel.direction` and `right_panel.direction` (`left` or `right`).
+- Set `left_panel.direction` and `right_panel.direction` (`left` or `right`). With
+  `mirror: true` this is the way the bars grow. Swap both to reverse the panels.
 - Adjust `num_bars`, `freq_min/max`, `target_fps` to taste; see
   [Tuning tips](#tuning-tips) for the dB range and smoothing settings.
 
@@ -81,6 +82,9 @@ Set `keyboard.enabled` and pick a `keyboard.style`:
 | `scroll` | Same layout and colour options as `mirror`, but new audio appears at both edges and moves in to the center over `fall_seconds`. Louder is brighter |
 | `waterfall` | Newest audio on the top row, scrolling down, bass on the left |
 | `bars` | Bars rising from the bottom row, bass on the left |
+
+`direction: outward` reverses `mirror` and `scroll`, so they start in the center and move
+out to the edges.
 
 `mirror` and `bars` also show peak keys. `keyboard.peaks` turns them on or off separately
 from the panels (`visualization.peaks`), and `keyboard.peak_brightness` sets their brightness
@@ -190,6 +194,7 @@ These are under `visualization:`. The keyboard has its own settings under `keybo
 |---|---|---|
 | `enabled` | `true` | Send to the keyboard. Off if the `keyboard:` section is missing. |
 | `style` | `mirror` | `mirror`, `scroll`, `waterfall` or `bars`. |
+| `direction` | `inward` | `mirror` and `scroll`: `inward` from the outer edges, or `outward` from the center. |
 | `color` | `white` | `mirror` and `scroll`: `white` or `cycle`. |
 | `cycle_seconds` | `20` | Time for one trip through the colours with `color: cycle`. |
 | `fall_seconds` | `0.6` | `scroll` and `waterfall`: approximate time for audio to cross the keys. |

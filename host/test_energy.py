@@ -255,6 +255,54 @@ def test_peak_brightness():
         assert shown[0] < shown[1] < shown[2], (style, shown)
 
 
+def test_keyboard_outward():
+    """Reversed: bars, scrolling and peaks start in the center, sides unchanged."""
+    ns = _load()
+    make = lambda style, **k: ns["KeyboardOutput"](style, 0.6, 30, direction="outward", **k)
+    x = np.array(ns["key_stream"].POSITIONS)[:, 0]
+    center = np.abs(x - 112) / 112                        # 0 = center, 1 = edge
+    quiet, full = np.zeros(34), np.ones(34)
+
+    kb = make("mirror")
+    half = kb.render_sides(full * 0.5, full * 0.5, 0.0)[:, 0].astype(int)
+    assert (half[center < 0.4] > 0).all() and (half[center > 0.6] == 0).all()
+    left = kb.render_sides(full, quiet, 0.0)[:, 0]
+    assert (left[x < 112] > 0).all() and (left[x >= 112] == 0).all()
+    assert left[x < 112][np.argmin(center[x < 112])] == left.max()   # brightest in the center
+
+    kb = make("scroll")
+    frames = [kb.render_sides(full * (i == 0), full * (i == 0), 0.0)[:, 0] for i in range(19)]
+    where = [center[f > 0].mean() for f in frames if f.any()]
+    assert where == sorted(where) and where[0] < 0.1 and where[-1] > 0.9, where
+
+    kb = make("mirror", peaks=(3, 1.0, 5.0))
+    kb.render_sides(full, full, 0.0)
+    where = [center[f > 0].mean() for f in (kb.render_sides(quiet, quiet, 0.0)[:, 0] for _ in range(20)) if f.any()]
+    assert where == sorted(where, reverse=True) and where[0] > 0.9 and where[-1] < 0.1, where
+
+
+def test_panel_direction():
+    """Two panels: config directions are used, and follow the side, not the opened port."""
+    import unittest.mock as mock
+    import audio_viz as av
+
+    def sides(left, right, ports=("/dev/ttyACM0", "/dev/ttyACM3")):
+        v = av.AudioVisualizer({"left_panel": {"port": "a", **left}, "right_panel": {"port": "b", **right}})
+        for panel, port in zip(v._panels, ports):
+            panel.port = port
+        with mock.patch.object(av.Panel, "_send_config"):
+            v._assign_sides()
+        assert v._left_panel.port == "/dev/ttyACM0"
+        return v._left_panel._flags, v._right_panel._flags
+
+    swapped = ("/dev/ttyACM3", "/dev/ttyACM0")
+    assert sides({}, {}) == (1, 0)                        # default
+    a, b = {"direction": "left", "mirror": True}, {"direction": "right", "mirror": True}
+    assert sides(a, b) == sides(a, b, swapped) == (1, 0)
+    assert sides(b, a) == sides(b, a, swapped) == (0, 1)  # reversed
+    assert sides({**a, "freq_start": "bottom"}, b, swapped) == (3, 0)
+
+
 def test_keyboard_unplug():
     """Losing the keyboard must not stop the visualizer."""
     ns = _load()
@@ -274,5 +322,5 @@ def test_keyboard_unplug():
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
     test_stale_current_index(); test_pactl_cache_keeps_last_good()
-    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_unplug()
+    test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_outward(); test_panel_direction(); test_keyboard_unplug()
     print("ok")

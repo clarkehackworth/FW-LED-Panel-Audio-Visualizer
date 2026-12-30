@@ -417,8 +417,44 @@ def test_auto_switch_avoids_mics():
         subprocess.run = orig
 
 
+def test_failed_switch_recovers():
+    """If the new device can't be opened, capture is rebuilt, and retried until it works."""
+    import threading, types
+    import audio_viz as av
+    v = av.AudioVisualizer({"keyboard": {"enabled": False}, "left_panel": {}, "right_panel": {}})
+    calls, clock = [], [100.0]
+    probe = types.SimpleNamespace(device=5, name="Equalizer")
+    event = threading.Event(); event.set()
+    mon = types.SimpleNamespace(wait_for_switch=lambda timeout: event.is_set(), _switch_event=event,
+                                _probes=[probe], current_index=0)
+    v._keyboard = types.SimpleNamespace(try_connect=lambda: None, close=lambda: None)
+    v._stream = types.SimpleNamespace(stop=lambda: None, close=lambda: None)
+    v._get_default_sink = lambda: "sink"
+    v._build_audio_capture = lambda: (0, mon, None, {})
+    def switch(*a):
+        calls.append("switch"); raise RuntimeError("gone")
+    def reinit(old):
+        calls.append("reinit")
+        if len(calls) < 4:
+            raise RuntimeError("still gone")
+        return 0, None, None, {}
+    def get(timeout):
+        clock[0] += 1
+        if clock[0] > 120:
+            raise KeyboardInterrupt
+        raise av.queue.Empty
+    v._switch_device, v._reinit_audio = switch, reinit
+    v._audio_q = types.SimpleNamespace(get=get)
+    real, av.time = av.time, types.SimpleNamespace(monotonic=lambda: clock[0])
+    try:
+        v.run()
+    finally:
+        av.time = real
+    assert calls == ["switch", "reinit", "reinit", "reinit"], calls
+
+
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
-    test_stale_current_index(); test_pactl_cache_keeps_last_good(); test_auto_switch_avoids_mics()
+    test_stale_current_index(); test_pactl_cache_keeps_last_good(); test_auto_switch_avoids_mics(); test_failed_switch_recovers()
     test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_outward(); test_keyboard_freq_start(); test_panel_direction(); test_keyboard_unplug()
     print("ok")

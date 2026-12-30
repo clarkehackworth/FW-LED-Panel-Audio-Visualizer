@@ -1794,7 +1794,11 @@ class AudioVisualizer:
         self._current_probe = current_probe
 
         # Open the audio stream (must happen before the main loop processes frames)
-        stream, actual_rate = self._open_stream(device, sample_rate)
+        try:
+            stream, actual_rate = self._open_stream(device, sample_rate)
+        except Exception:
+            self._stop_monitor(monitor)
+            raise
         self._stream = stream
         if actual_rate != sample_rate:
             print(f"  Sample rate {sample_rate} Hz not supported — using {actual_rate} Hz")
@@ -1807,6 +1811,19 @@ class AudioVisualizer:
 
         return device, monitor, monitor_thread, probe_map
 
+    @staticmethod
+    def _stop_monitor(monitor: Optional[AudioMonitor]) -> None:
+        """Stop the monitor thread and wait for any in-flight probe streams to
+        finish, so PortAudio isn't pulled out from under them."""
+        if monitor is None:
+            return
+        monitor.stop()
+        if monitor._switch_event is not None:
+            monitor._switch_event.set()  # wake it from its interval wait
+        thread = getattr(monitor, "_thread", None)
+        if thread is not None:
+            thread.join(timeout=10.0)
+
     def _reinit_audio(self, old_monitor: Optional[AudioMonitor]):
         """Tear down PortAudio and rebuild capture from scratch.
 
@@ -1816,15 +1833,7 @@ class AudioVisualizer:
         re-initializing forces a fresh snapshot; _build_audio_capture() then
         re-points pactl at the new default sink's monitor and rebuilds probes.
         """
-        # Stop the old monitor thread and wait for any in-flight probe streams to
-        # finish before we pull PortAudio out from under them.
-        if old_monitor is not None:
-            old_monitor.stop()
-            if old_monitor._switch_event is not None:
-                old_monitor._switch_event.set()  # wake it from its interval wait
-            thread = getattr(old_monitor, "_thread", None)
-            if thread is not None:
-                thread.join(timeout=10.0)
+        self._stop_monitor(old_monitor)
 
         if self._stream is not None:
             try:
@@ -1906,6 +1915,7 @@ class AudioVisualizer:
         last_sink = self._get_default_sink()
         last_sink_check = time.monotonic()
         _SINK_CHECK_INTERVAL = 3.0  # seconds between default-sink polls
+        audio_lost = False          # no open stream: rebuild capture, retrying each poll
 
         try:
             while True:
@@ -1923,11 +1933,18 @@ class AudioVisualizer:
                 if now - last_sink_check >= _SINK_CHECK_INTERVAL:
                     last_sink_check = now
                     cur_sink = self._get_default_sink()
-                    if cur_sink is not None and cur_sink != last_sink:
-                        print(f"  Default audio sink changed: {last_sink} -> {cur_sink} "
-                              f"— re-detecting audio devices…")
-                        last_sink = cur_sink
-                        device, monitor, monitor_thread, probe_map = self._reinit_audio(monitor)
+                    sink_changed = cur_sink is not None and cur_sink != last_sink
+                    if sink_changed or audio_lost:
+                        if sink_changed:
+                            print(f"  Default audio sink changed: {last_sink} -> {cur_sink} "
+                                  f"— re-detecting audio devices…")
+                            last_sink = cur_sink
+                        try:
+                            device, monitor, monitor_thread, probe_map = self._reinit_audio(monitor)
+                            audio_lost = False
+                        except Exception as e:
+                            print(f"  ERROR: Failed to open audio: {e} — will retry")
+                            monitor, audio_lost = None, True
                         last_frame = time.monotonic()
                         continue
 
@@ -1950,9 +1967,10 @@ class AudioVisualizer:
                             self._switch_device(new_device, new_name)
                         except Exception as e:
                             print(f"  ERROR: Failed to switch to device {new_name}: {e}")
-                            # If the switch failed, we may have closed the old stream.
-                            # We attempt to recover by reopening the previous device if possible.
-                            # For now, we just log and wait for the next monitor cycle.
+                            # The old stream is closed and the device list is out of date:
+                            # Easy Effects removes nodes like "Equalizer" when audio stops.
+                            print("  Re-detecting audio devices…")
+                            audio_lost, last_sink_check = True, 0.0
                             continue
                         # Sync the main-loop probe pointer and start the persistence
                         # lock from this moment so the monitor doesn't re-probe.

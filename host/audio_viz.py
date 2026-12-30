@@ -523,7 +523,7 @@ _EXCLUDED_DEVICE_PATTERNS = [
 
 _capture_cache: tuple[float, set] = (0.0, set())
 
-def _pactl_capture_names() -> set:
+def _pactl_capture_names(max_age: float = 5.0) -> set:
     """Descriptions of PipeWire sources that are NOT sink monitors, i.e. real
     capture hardware (mics). PortAudio's JACK host API names its nodes with
     exactly these descriptions, so this is the authoritative "is it a mic?"
@@ -543,7 +543,7 @@ def _pactl_capture_names() -> set:
     """
     global _capture_cache
     now = time.monotonic()
-    if now - _capture_cache[0] < 5.0:
+    if now - _capture_cache[0] < max_age:
         return _capture_cache[1]
     names = set()
     try:
@@ -566,6 +566,9 @@ def _pactl_capture_names() -> set:
     # microphone. Keep the last good answer and retry on the next call.
     if not names and _capture_cache[1]:
         return _capture_cache[1]
+    # Keep names seen before: a mic is briefly missing while PipeWire recreates
+    # its card (sleep/wake), and one such read must not turn it into a candidate.
+    names |= _capture_cache[1]
     _capture_cache = (now, names)
     return names
 
@@ -797,7 +800,7 @@ class AudioMonitor:
         fft_size: int = 1024,              # used to create new ProbeDevice instances
     ) -> None:
         self._probes = probe_devices
-        self._current = current_device
+        self._initial_device = current_device
         self._sample_rate = sample_rate
         self._fft_size = fft_size
         self._threshold = threshold
@@ -824,11 +827,34 @@ class AudioMonitor:
 
     # -- probing ----------------------------------------------------------
 
+    def _is_unwanted_mic(self, probe: _ProbeDevice) -> bool:
+        """True for a microphone that auto-switch must not use.
+
+        Not the device chosen at startup: that is the user's own audio.source, or
+        "Easy Effects Source", which PipeWire lists like a mic.
+        """
+        return (not self._allow_mics and probe.device != self._initial_device
+                and _is_microphone(probe.name))
+
+    def _leave_mic(self) -> bool:
+        """If the current device turns out to be a microphone, switch away from it."""
+        current = self._probes[self._current_index]
+        if not self._is_unwanted_mic(current):
+            return False
+        for i, probe in enumerate(self._probes):
+            if not self._is_unwanted_mic(probe):
+                print(f"  Auto-switch: {current.name} is a microphone -> {probe.name}")
+                self._current_index = i
+                self._switch_event.set()
+                return True
+        return False
+
     def _probe_all(self) -> None:
         """Probe every non-current device via short-lived streams."""
+        _pactl_capture_names(max_age=0)   # a device may have appeared since the last read
         current_idx = self._current_index
         for i, probe in enumerate(self._probes):
-            if i == current_idx:
+            if i == current_idx or self._is_unwanted_mic(probe):
                 continue  # skip the device we're already listening on
             probe.probe()
 
@@ -933,18 +959,19 @@ class AudioMonitor:
             return True, new_device_indices
 
         # Start with the current probe.
-        if self._probes:
-            new_probes.append(self._probes[0])
-        else:
-            return False
+        if not self._probes:
+            return False, new_device_indices
+        current_probe = self._probes[current_idx]
+        new_probes.append(self._probes[0])
+        if current_idx != 0:
+            new_probes.append(current_probe)   # the stream uses it, so never drop it
 
         # Add or update candidate probes.
-        old_candidates = self._probes[1:] if len(self._probes) > 1 else []
+        old_candidates = [p for p in self._probes[1:] if p is not current_probe]
         old_candidate_map = {p.device: p for p in old_candidates}
         # Also exclude the current device so it's not counted as "new"
         known_indices = set(old_candidate_map.keys())
-        if self._probes:
-            known_indices.add(self._probes[0].device)
+        known_indices.update(p.device for p in new_probes)
 
         for idx, name in new_candidates:
             if idx in known_indices:
@@ -970,8 +997,10 @@ class AudioMonitor:
                 if probe.device in probe_map:
                     del probe_map[probe.device]
 
-        # Update the probe list (keeping current probe at index 0).
+        # Update the probe list. The first probe stays first, and the index follows
+        # the current one, which may have moved.
         self._probes = new_probes
+        self._current_index = new_probes.index(current_probe)
 
         # Only signal device change when genuinely new devices are added
         # or existing devices are removed. Name-only updates don't count.
@@ -1010,6 +1039,8 @@ class AudioMonitor:
                 self._last_refresh = now
 
             if self._current_index >= len(self._probes):
+                continue
+            if self._leave_mic():
                 continue
 
             current_probe = self._probes[self._current_index]
@@ -1050,7 +1081,7 @@ class AudioMonitor:
                 current_db = self._rms_to_db(current_probe.energy)
 
                 for i, probe in enumerate(self._probes):
-                    if i == self._current_index:
+                    if i == self._current_index or self._is_unwanted_mic(probe):
                         continue
                     p_db = self._rms_to_db(probe.energy)
                     print(f", {probe.name[:20]}={p_db:.1f} dB", end="")
@@ -1072,7 +1103,7 @@ class AudioMonitor:
                     ]
                     best_new_probe = None
                     for probe in self._probes:
-                        if probe.device not in new_devices:
+                        if probe.device not in new_devices or self._is_unwanted_mic(probe):
                             continue
                         name_lower = probe.name.lower()
                         p_db = self._rms_to_db(probe.energy)
@@ -1811,6 +1842,7 @@ class AudioVisualizer:
                 sd._initialize()
         except Exception as e:
             print(f"  Warning: PortAudio re-init failed: {e}")
+        _pactl_capture_names(max_age=0)   # judge the new device list by a new mic list
 
         return self._build_audio_capture()
 

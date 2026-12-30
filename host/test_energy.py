@@ -359,8 +359,66 @@ def test_keyboard_unplug():
     kb.close()
 
 
+def test_auto_switch_avoids_mics():
+    """A mic missed by one pactl read is never kept, and refreshes don't lose the current device."""
+    import subprocess, threading, types
+    ns = _load()
+    out = lambda *names: types.SimpleNamespace(stdout="".join(
+        f"Description: {n}\nMonitor of Sink: n/a\n" for n in names))
+    orig, listed = subprocess.run, ["Headset"]
+    subprocess.run = lambda *a, **k: out(*listed)
+    ns["sd"] = types.SimpleNamespace(query_devices=lambda: [
+        {"index": i, "name": n, "max_input_channels": 2, "max_output_channels": 2, "hostapi": 2}
+        for i, n in enumerate(devices)])
+    devices = ["Easy Effects Source", "Gone Sink", "Laptop Analog Stereo", "Output Level Meter"]
+
+    def monitor(current, **k):
+        probes = []
+        for i, n in enumerate(devices):
+            probes.append(ns["_ProbeDevice"](i, 48000, 1024)); probes[-1].name = n
+        mon = ns["AudioMonitor"](probes, 0, 48000, probe_map={}, **k)
+        mon._switch_event, mon._current_index = threading.Event(), current
+        return mon
+    try:
+        ns["_pactl_capture_names"](max_age=0)
+        assert not ns["_is_microphone"](devices[2])       # the race: not listed yet
+        mon = monitor(2)
+        assert not mon._leave_mic()
+        listed[:] = ["Easy Effects Source", "Laptop Analog Stereo"]
+        ns["_pactl_capture_names"](max_age=0)
+        listed[:] = ["Headset"]                           # missing again: still known
+        ns["_pactl_capture_names"](max_age=0)
+        assert ns["_is_microphone"](devices[2])
+
+        probed = []
+        for p in mon._probes:
+            p.probe = lambda n=p.name: probed.append(n)
+        mon._current_index = 0
+        mon._probe_all()
+        assert probed == ["Gone Sink", "Output Level Meter"], probed
+
+        mon._current_index = 2                            # stuck on the mic
+        devices[1] = "Spectrum"                           # and a device goes away
+        mon._refresh_devices({})
+        assert mon._probes[mon._current_index].name == "Laptop Analog Stereo"
+        assert mon._leave_mic() and mon._switch_event.is_set()
+        assert mon._probes[mon._current_index].name == "Easy Effects Source"
+        assert not mon._leave_mic()                       # stays there
+
+        for i in range(3):                                # repeated refreshes are quiet
+            mon = monitor(3) if i == 0 else mon
+            changed, _ = mon._refresh_devices({})
+            assert mon._probes[mon._current_index].name == "Output Level Meter"
+            assert not changed or i == 0
+        assert not monitor(2, allow_mics=True)._leave_mic()
+        mon = monitor(2); mon._initial_device = 2         # audio.source names the mic
+        assert not mon._leave_mic()
+    finally:
+        subprocess.run = orig
+
+
 if __name__ == "__main__":
     test(); test_capture_filter(); test_fft_dbfs()
-    test_stale_current_index(); test_pactl_cache_keeps_last_good()
+    test_stale_current_index(); test_pactl_cache_keeps_last_good(); test_auto_switch_avoids_mics()
     test_keyboard_render(); test_keyboard_mirror(); test_keyboard_scroll(); test_keyboard_peaks(); test_peaks_separate(); test_peak_brightness(); test_keyboard_outward(); test_keyboard_freq_start(); test_panel_direction(); test_keyboard_unplug()
     print("ok")
